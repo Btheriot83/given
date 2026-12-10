@@ -66,8 +66,9 @@ Public configuration. No auth. Cached by clients for the session.
 }
 ```
 - `accounts`: false when storage isn't connected (hide all account UI).
-- `apple.web`: true only once the `APPLE_SERVICES_ID` env var exists. The web hides its Sign in
-  with Apple button until then. iOS ignores `apple.*` (native sign-in always works).
+- `apple.web`: true only when storage, `APPLE_SERVICES_ID`, and the Apple signing key settings are configured.
+  Register the exact `APPLE_REDIRECT_URI` (defaults to `https://namedgame.com/`) with Apple. Web sign-in
+  must complete code exchange before saving an account session. iOS ignores `apple.*`.
 
 ### `POST /api/account/nonce`
 No auth, empty body. Returns a single-use nonce valid for 10 minutes.

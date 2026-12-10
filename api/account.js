@@ -515,14 +515,17 @@ export function createHandler({
 
   // ------------------------------------------------------------ actions
 
+  const appleWebRedirect = env.APPLE_REDIRECT_URI || "https://namedgame.com/";
+  const webAppleReady = () => Boolean(env.APPLE_SERVICES_ID && siwaConfigured(env));
+
   function config() {
     const servicesId = env.APPLE_SERVICES_ID || null;
     return {
       accounts: Boolean(kvPipeline(env, fetchImpl)),
       apple: {
-        web: Boolean(servicesId),
+        web: Boolean(kvPipeline(env, fetchImpl)) && webAppleReady(),
         servicesId,
-        redirectURI: env.APPLE_REDIRECT_URI || "https://namedgame.com/",
+        redirectURI: appleWebRedirect,
         scope: "",
       },
     };
@@ -541,11 +544,13 @@ export function createHandler({
     const platform = body.platform;
     if (platform !== "ios" && platform !== "web") throw badRequest("Invalid platform");
     if (typeof body.identityToken !== "string" || typeof body.nonce !== "string" || body.nonce.length > 200) throw badRequest("Missing identity token or nonce");
+    if (platform === "web" && !webAppleReady()) throw unavailable("Web Apple sign-in is not configured");
+    const audience = platform === "web" ? env.APPLE_SERVICES_ID : IOS_BUNDLE_ID;
     const local = parseLocal(body.local, now());
 
     let identity;
     try {
-      identity = await appleAuth.verifyIdentityToken(body.identityToken, { nonce: body.nonce });
+      identity = await appleAuth.verifyIdentityToken(body.identityToken, { nonce: body.nonce, audiences: [audience] });
     } catch (error) {
       if (error instanceof AppleTokenError) {
         if (error.code === "unavailable") throw unavailable("Apple sign-in is unreachable, try again");
@@ -556,6 +561,11 @@ export function createHandler({
     const [consumed] = await pipeline([["DEL", K.nonce(sha256hex(body.nonce))]]);
     if (Number(consumed) !== 1) throw new ApiError(401, "invalid_nonce", "Sign-in expired, try again");
     await limited(pipeline, "srl", sha256hex(identity.sub).slice(0, 32), SIGNIN_LIMIT);
+
+    const refreshToken = body.authorizationCode
+      ? await appleAuth.exchangeCode(body.authorizationCode, identity.aud, platform === "web" ? appleWebRedirect : undefined)
+      : null;
+    if (platform === "web" && !refreshToken) throw unavailable("Apple sign-in could not be completed, try again");
 
     let created = false;
     let [id] = await pipeline([["GET", K.apple(identity.sub)]]);
@@ -584,8 +594,6 @@ export function createHandler({
       }
     }
     if (typeof id !== "string" || !ACCOUNT_ID.test(id)) throw unavailable();
-
-    const refreshToken = body.authorizationCode ? await appleAuth.exchangeCode(body.authorizationCode, identity.aud) : null;
 
     const outcome = await withLock(pipeline, id, async () => {
       const state = await load(pipeline, id);
@@ -740,7 +748,7 @@ export function createHandler({
       if (state.rt) appleRevoked = await appleAuth.revoke(state.rt, state.rtc || IOS_BUNDLE_ID);
       if (!appleRevoked && typeof body.authorizationCode === "string") {
         const clientId = body.platform === "web" && env.APPLE_SERVICES_ID ? env.APPLE_SERVICES_ID : IOS_BUNDLE_ID;
-        const token = await appleAuth.exchangeCode(body.authorizationCode, clientId);
+        const token = await appleAuth.exchangeCode(body.authorizationCode, clientId, clientId === env.APPLE_SERVICES_ID ? appleWebRedirect : undefined);
         if (token) appleRevoked = await appleAuth.revoke(token, clientId);
       }
     }

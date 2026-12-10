@@ -64,7 +64,7 @@ const uuid = (i) => `00000000-0000-4000-8000-${String(i).padStart(12, "0")}`;
 
 // ------------------------------------------------------------ harness
 
-function setup({ env = BASE_ENV, now = NOW } = {}) {
+function setup({ env = BASE_ENV, now = NOW, rejectExchange = false } = {}) {
   const redis = fakeRedis();
   const calls = { jwks: 0, token: [], revoke: [] };
   const clock = { now };
@@ -80,6 +80,7 @@ function setup({ env = BASE_ENV, now = NOW } = {}) {
     }
     if (url === APPLE_TOKEN_URL) {
       calls.token.push(Object.fromEntries(new URLSearchParams(init.body)));
+      if (rejectExchange) return { ok: false, status: 400 };
       return { ok: true, status: 200, json: async () => ({ refresh_token: "apple-refresh-token", access_token: "x" }) };
     }
     if (url === APPLE_REVOKE_URL) {
@@ -173,12 +174,14 @@ test("mergeLocal: union by date, first finished wins, max counts, best anchor, f
 
 // ------------------------------------------------------------ endpoints
 
-test("GET /api/config hides web sign-in until APPLE_SERVICES_ID exists", async () => {
+test("GET /api/config hides web sign-in until storage, Services ID and revocation credentials exist", async () => {
   const off = setup();
   const res = await off.call("GET", "/api/config");
   equal(res.statusCode, 200, "status");
   equal(res.body, { accounts: true, apple: { web: false, servicesId: null, redirectURI: "https://namedgame.com/", scope: "" } }, "off");
-  const on = setup({ env: { ...BASE_ENV, APPLE_SERVICES_ID: "com.namedgame.web" } });
+  const partial = setup({ env: { ...BASE_ENV, APPLE_SERVICES_ID: "com.namedgame.web" } });
+  equal((await partial.call("GET", "/api/config")).body.apple.web, false, "Services ID alone is not ready");
+  const on = setup({ env: { ...BASE_ENV, ...SIWA_ENV, APPLE_SERVICES_ID: "com.namedgame.web" } });
   const res2 = await on.call("GET", "/api/config");
   equal(res2.body.apple.web, true, "on");
   equal(res2.body.apple.servicesId, "com.namedgame.web", "services id");
@@ -273,7 +276,7 @@ test("sign in rejects bad tokens and replayed or mismatched nonces", async () =>
   }
   // Web audience is refused until APPLE_SERVICES_ID is set.
   const web = await signIn(undefined, { claims: { aud: "com.namedgame.web" }, platform: "web" });
-  equal(web.body.code, "invalid_token", "web audience without a Services ID");
+  equal(web.statusCode, 503, "web unavailable without setup");
 
   // Signed by a key Apple never published.
   const { body: n } = await call("POST", "/api/account/nonce");
@@ -303,11 +306,33 @@ test("sign in rejects bad tokens and replayed or mismatched nonces", async () =>
   equal((await call("POST", "/api/account/apple", { body: { identityToken: good, nonce: n.nonce, platform: "android" } })).statusCode, 400, "platform");
 });
 
-test("web sign-in works once APPLE_SERVICES_ID is set; email is kept only if Apple sends it", async () => {
-  const { signIn } = setup({ env: { ...BASE_ENV, APPLE_SERVICES_ID: "com.namedgame.web" } });
-  const res = await signIn(undefined, { platform: "web", claims: { aud: "com.namedgame.web", email: "x@privaterelay.appleid.com" } });
+const WEB_ID = "com.namedgame.web";
+const WEB_RETURN = "https://namedgame.com/";
+const WEB_ENV = { ...BASE_ENV, ...SIWA_ENV, APPLE_SERVICES_ID: WEB_ID, APPLE_REDIRECT_URI: WEB_RETURN };
+const webLogin = { platform: "web", claims: { aud: WEB_ID }, authorizationCode: "web-code" };
+
+test("web exchange uses the registered return URI and reads the same native streak", async () => {
+  const { call, signIn, calls } = setup({ env: WEB_ENV });
+  const native = await signIn({ results: [{ dateKey: TODAY, guesses: 2, won: true }] }, { authorizationCode: "ios-code" });
+  const res = await signIn(undefined, webLogin);
   equal(res.statusCode, 200, "web ok");
-  equal(res.body.account.email, "x@privaterelay.appleid.com", "email stored when shared");
+  equal(res.body.created, false, "same Apple subject");
+  equal(res.body.account.stats, native.body.account.stats, "same stats");
+  equal([calls.token[0].client_id, calls.token[0].redirect_uri], ["com.theriot.named", undefined], "native exchange has no return URI");
+  equal([calls.token[1].client_id, calls.token[1].redirect_uri], [WEB_ID, WEB_RETURN], "web exchange matches registered URI");
+  const deleted = await call("DELETE", "/api/account", { session: res.body.session });
+  equal(deleted.body, { deleted: true, appleRevoked: true }, "Apple and local deletion");
+  equal(calls.revoke[0].client_id, WEB_ID, "revoke uses the refresh token's client");
+  equal((await call("GET", "/api/account", { session: native.body.session })).statusCode, 401, "native session invalidated");
+});
+
+test("web does not create an account or session without successful code exchange", async () => {
+  const { signIn, redis, calls } = setup({ env: WEB_ENV, rejectExchange: true });
+  equal((await signIn(undefined, { ...webLogin, authorizationCode: undefined })).statusCode, 503, "missing code");
+  equal((await signIn(undefined, webLogin)).statusCode, 503, "Apple refused code");
+  equal(calls.token.length, 1, "only supplied code exchanged");
+  equal([...redis.allKeys()].filter((k) => /acct|sess/.test(k)), [], "no account or session created");
+  equal((await signIn(undefined, { platform: "web", authorizationCode: "ios-code" })).statusCode, 401, "native token cannot authenticate as web");
 });
 
 test("iOS player IDs keep their case so existing board entries line up", async () => {
