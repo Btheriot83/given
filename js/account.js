@@ -57,6 +57,9 @@ export function createAccount({
   let config = null;
   let account = readStore(KEY.account, null);
   let busy = false;
+  let refreshInFlight;
+  let writesInFlight = 0;
+  let writeVersion = 0;
   let last = { stub: null, game: null, mode: "" };
   const ui = {};
 
@@ -71,7 +74,8 @@ export function createAccount({
   async function api(path, { method = "GET", body, auth = true } = {}) {
     const headers = { accept: "application/json" };
     if (body !== undefined) headers["content-type"] = "application/json";
-    if (auth) headers.authorization = `Bearer ${session()}`;
+    const requestSession = auth ? session() : "";
+    if (auth) headers.authorization = `Bearer ${requestSession}`;
     const response = await fetchImpl(path, {
       method,
       headers,
@@ -80,7 +84,7 @@ export function createAccount({
     });
     const data = response.status === 204 ? null : await response.json().catch(() => ({}));
     if (!response.ok) {
-      if (response.status === 401 && auth) dropSession();
+      if (response.status === 401 && auth && session() === requestSession) dropSession();
       const error = new Error(data?.error || "Unavailable");
       error.status = response.status;
       error.code = data?.code;
@@ -235,20 +239,44 @@ export function createAccount({
   }
 
   async function post(body) {
+    const token = session();
+    if (!token) return;
+    writesInFlight++;
+    writeVersion++;
     try {
       const data = await api(`${API}/result`, { method: "POST", body });
+      if (session() !== token) return;
       unqueue(body.dateKey);
       apply(data.account);
       if (data.froze?.length) toast("We saved your streak.", 3500);
     } catch (error) {
+      if (session() !== token) return;
       if (error.status === 400) unqueue(body.dateKey);
       else if (error.status !== 401) queue(body);
+    } finally {
+      writesInFlight--;
     }
   }
 
   async function flushPending() {
     if (!signedIn()) return;
     for (const body of readStore(KEY.pending, []) || []) await post(body);
+  }
+
+  function refresh() {
+    if (refreshInFlight) return refreshInFlight;
+    const token = session();
+    if (!token || busy || writesInFlight) return Promise.resolve();
+    refreshInFlight = (async () => {
+      try {
+        await flushPending();
+        if (session() !== token || busy || writesInFlight || readStore(KEY.pending, [])?.length) return;
+        const version = writeVersion;
+        const data = await api(API);
+        if (session() === token && !busy && !writesInFlight && version === writeVersion) apply(data.account);
+      } catch { /* Offline: keep the last known stats and pending results. */ }
+    })().finally(() => { refreshInFlight = undefined; });
+    return refreshInFlight;
   }
 
   /** A finished numbered daily (today's or a past one). */
@@ -261,13 +289,18 @@ export function createAccount({
   function syncFriends(friends) {
     if (!signedIn() || !friends?.group) return;
     const groups = [friends.group, ...(account?.social?.groups || []).filter((g) => g !== friends.group)].slice(0, 10);
+    const token = session();
+    writesInFlight++;
+    writeVersion++;
     api(API, { method: "PATCH", body: { nickname: friends.nickname || null, groups } })
       .then((data) => {
+        if (session() !== token) return;
         account = data.account;
         writeStore(KEY.account, { id: account.id, social: account.social, resultsId: account.resultsId });
         paint();
       })
-      .catch(() => {});
+      .catch(() => {})
+      .finally(() => { writesInFlight--; });
   }
 
   // ---------------------------------------------------------- UI
@@ -375,14 +408,11 @@ export function createAccount({
       config = null;
     }
     paint();
-    if (signedIn()) {
-      try {
-        const data = await api(API);
-        apply(data.account);
-        await flushPending();
-      } catch { /* offline: keep the last known stats */ }
-    }
-    window.addEventListener("online", flushPending);
+    window.addEventListener("online", refresh);
+    document.addEventListener("visibilitychange", () => {
+      if (!document.hidden) return refresh();
+    });
+    await refresh();
   }
 
   return { init, recordGame, syncFriends, paintPrompt, paint, signedIn, signIn, signOut, deleteAccount, localPayload };
