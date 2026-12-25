@@ -148,6 +148,7 @@ let game;
 let settings = loadSettings();
 let stats = loadStats();
 let revealing = false;
+let revealAudio = [];
 let toastTimer;
 let mode = "daily";
 let dailyGame = null;
@@ -912,6 +913,14 @@ function onKey(e) {
     return;
   }
   if (e.metaKey || e.ctrlKey || e.altKey) return;
+  if (revealing) {
+    if (!e.repeat && jackpot.running && ["Escape", " ", "Enter"].includes(e.key)) {
+      e.preventDefault();
+      e.stopImmediatePropagation();
+      jackpot.skip();
+    }
+    return;
+  }
   if (e.key === "Enter") {
     // Let Enter activate a focused control (menu buttons, links); on-screen keys still submit.
     if (tabbing && document.activeElement?.matches?.("button:not(.key), a[href], input, summary")) return;
@@ -954,31 +963,41 @@ async function submit() {
   }
   revealing = true;
   const evaluation = next.evaluations[next.evaluations.length - 1];
+  const token = showToken;
+  revealAudio = [];
   revealSounds(evaluation);
-  await flipRow(before.guesses.length, evaluation, next.guesses.at(-1));
+  const flip = flipRow(before.guesses.length, evaluation, next.guesses.at(-1));
+  // Save the accepted guess and settle the played round before another board can open.
   game = next;
   saveGame();
+  const finished = next.status !== "playing";
+  const won = next.status === "won";
+  if (finished) {
+    loadStoryData().catch(() => {});
+    recordFinish(won);
+  }
+  await flip;
+  if (token !== showToken) return;
   renderKeys();
   if (game.status === "playing") {
     renderBoard();
     revealing = false;
     return;
   }
-  const won = game.status === "won";
-  loadStoryData().catch(() => {});
-  recordFinish(won);
-  await finishShow(won);
-  revealing = false;
+  const show = finishShow(won);
+  const finishToken = showToken;
+  await show;
+  if (finishToken === showToken) revealing = false;
 }
 
 /** Sound lands with the tiles: a flip as each starts to turn, then its bulbs as the lit face shows. */
 function revealSounds(states) {
   const reduce = reducedMotion.matches;
   states.forEach((state, i) => {
-    if (!reduce) sound.play("tile_flip", { delay: i * 0.3 });
+    if (!reduce) revealAudio.push(sound.play("tile_flip", { delay: i * 0.3 }));
     // A long correct-bulb tail is cut short when more bulbs follow.
     const cut = state === "correct" && i < states.length - 1 ? 0.9 : null;
-    sound.play(`bulb_${state}`, { delay: reduce ? i * 0.08 : i * 0.3 + 0.25, maxDuration: cut });
+    revealAudio.push(sound.play(`bulb_${state}`, { delay: reduce ? i * 0.08 : i * 0.3 + 0.25, maxDuration: cut }));
   });
 }
 
@@ -1017,8 +1036,8 @@ async function finishShow(won) {
     if (!skipped) {
       els.app.classList.add("collapsing");
       await sleep(220);
-      els.app.classList.remove("collapsing");
       if (stale()) return;
+      els.app.classList.remove("collapsing");
     }
   } else if (!motion) {
     spotlights(won ? "won" : "lost");
@@ -1028,7 +1047,7 @@ async function finishShow(won) {
   if (won) els.board.children[game.guesses.length - 1]?.classList.add("chasing");
   paintOutcome({ phase: "done", rise: motion && !skipped });
   jackpot.release();
-  sound.play("ticket_tear", { delay: won ? (motion && !skipped ? 0.15 : 0.9) : 0.25 });
+  if (!skipped) revealAudio.push(sound.play("ticket_tear", { delay: won ? (motion ? 0.15 : 0.9) : 0.25 }));
 }
 
 /** The fanfare (landing with the confetti cannons), the neon flare and the house spot, for 4.2 seconds. */
@@ -1093,17 +1112,20 @@ function flipRow(rowIndex, evaluation, guess) {
     });
     return Promise.resolve();
   }
+  const token = showToken;
   return new Promise((resolve) => {
+    setTimeout(resolve, (tiles.length - 1) * 300 + 520);
     tiles.forEach((tile, i) => {
       setTimeout(() => {
+        if (token !== showToken) return;
         tile.classList.add("flip");
         setTimeout(() => {
+          if (token !== showToken) return;
           tile.textContent = guess[i];
           tile.dataset.state = evaluation[i];
           tile.setAttribute("aria-label", `${guess[i]} ${evaluation[i]}`);
         }, 250);
-        setTimeout(() => tile.classList.add("landed"), 500);
-        if (i === tiles.length - 1) setTimeout(resolve, 520);
+        setTimeout(() => { if (token === showToken) tile.classList.add("landed"); }, 500);
       }, i * 300);
     });
   });
@@ -1614,11 +1636,15 @@ function returnToDaily() {
 function stopShow() {
   showToken++;
   jackpot.stop();
+  sound.cancelWin();
+  revealAudio.forEach((cue) => cue?.stop());
+  revealAudio = [];
   holdingBoard = false;
   revealing = false;
   cancelAnimationFrame(beamFrame);
   els.finishFx.replaceChildren();
   els.finishFx.className = "finish-fx";
   els.app.classList.remove("collapsing");
-  document.documentElement.classList.remove("celebrating");
+  clearTimeout(celebrateTimer);
+  document.documentElement.classList.remove("celebrating", "celebrating-big");
 }

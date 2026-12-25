@@ -49,6 +49,9 @@ export function createAudio({ music = true, effects = true, playback = false } =
   let ducked = false;
   let holding = false; // the win fanfare has the stage
   let holdTimer = 0;
+  let winGeneration = 0;
+  let winSource = null;
+  let winSparkle = null;
   let visible = typeof document === "undefined" || !document.hidden;
   const state = { music, effects, playback: Boolean(playback) };
 
@@ -217,21 +220,36 @@ export function createAudio({ music = true, effects = true, playback = false } =
    * the loop comes back afterwards. `alternate` is fanfare B (plain daily wins). `lead` is when
    * the fanfare lands, in seconds from now (the Jackpot show fires it with the confetti at 0.8 s).
    */
+  function cancelWin({ resume = true } = {}) {
+    winGeneration += 1;
+    clearTimeout(holdTimer);
+    try { winSource?.stop(); } catch { /* already ended */ }
+    winSource = null;
+    winSparkle?.stop();
+    winSparkle = null;
+    const wasHolding = holding;
+    holding = false;
+    if (resume && wasHolding && musicShouldPlay()) startMusic(0.35);
+  }
+
   async function playWin(alternate, { lead = 0.3 } = {}) {
     if (!ctx) return;
-    clearTimeout(holdTimer);
+    cancelWin({ resume: false });
+    const generation = winGeneration;
     holding = true;
     if (loop) ramp(loop.gain.gain, 0, 0.3);
     const target = now() + Math.max(lead, 0.3);
     const name = FANFARES[alternate ? "b" : "a"];
     const fanfare = state.effects || state.music ? await load(name) : null;
+    if (generation !== winGeneration) return;
     const start = Math.max(target, now());
-    play("win_sparkle", { delay: start - now() });
+    winSparkle = play("win_sparkle", { delay: start - now() });
     let length = 2.5;
     if (fanfare) {
       const source = ctx.createBufferSource();
       source.buffer = fanfare;
       source.connect(fanfareBus);
+      winSource = source;
       source.start(start);
       length = fanfare.duration;
     }
@@ -281,7 +299,7 @@ export function createAudio({ music = true, effects = true, playback = false } =
   }
 
   return {
-    unlock, play, keyTap, setShow, duck, playWin, setMusic, setEffects, setPlayback,
+    unlock, play, keyTap, setShow, duck, playWin, cancelWin, setMusic, setEffects, setPlayback,
     get unlocked() { return Boolean(ctx); },
     /** For tests and debugging: what is loaded and playing. */
     debug() {
