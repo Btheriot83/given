@@ -101,7 +101,7 @@ export function validatePost(body, nowMs) {
   if (!Array.isArray(body.guesses) || body.guesses.length > MAX_GUESSES) throw bad("Invalid guesses");
   let score;
   try {
-    score = replayDaily(body.guesses, body.dateKey, NAMES);
+    score = replayDaily(body.guesses, body.dateKey, NAMES, { forfeit: body.forfeit === true });
   } catch (error) {
     throw bad(error.message);
   }

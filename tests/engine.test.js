@@ -274,6 +274,8 @@ assert(obscureRejected, "obscure result does not count on official leaderboard")
 for (const bad of [
   { ...payload, guesses: ["AAAAA"] },
   { ...payload, guesses: [] },
+  { ...payload, guesses: [testAnswer], forfeit: true },
+  { ...payload, guesses: ["AAAAA"], forfeit: true },
   { ...payload, nickname: "<script>" },
   { ...payload, group: "invalid!" },
 ]) {
@@ -281,6 +283,10 @@ for (const bad of [
   try { validateResult(bad, names, new Date("2026-09-23T12:00:00Z")); } catch { rejected = true; }
   assert(rejected, "invalid leaderboard result rejected");
 }
+const forfeited = validateResult({ ...payload, guesses: [differentStart], forfeit: true }, names, new Date("2026-09-23T12:00:00Z"));
+equal(forfeited.score, null, "forfeited board result scores as X/6 (null)");
+const forfeitedEmpty = validateResult({ ...payload, guesses: [], forfeit: true }, names, new Date("2026-09-23T12:00:00Z"));
+equal(forfeitedEmpty.score, null, "forfeited zero-guess board result scores as X/6 (null)");
 equal(rankEntries([
   { nickname: "Lost", score: null, createdAt: 1 },
   { nickname: "Two", score: 2, createdAt: 2 },

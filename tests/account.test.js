@@ -532,6 +532,28 @@ test("rate limits: 60 writes per account per hour, with Retry-After", async () =
   assert(Number(last.headers["retry-after"]) > 0, "Retry-After");
 });
 
+test("forfeit result records a verified loss and rejects a winning sequence", async () => {
+  const { signIn, call, redis } = setup();
+  const { body } = await signIn({ nickname: "Bran", groups: ["K7P2QX9M"], playerId: uuid(40) });
+  const res = await call("POST", "/api/account/result", {
+    session: body.session,
+    body: { dateKey: TODAY, guesses: wrong(TODAY, 3), forfeit: true },
+  });
+  equal(res.statusCode, 200, "forfeit accepted");
+  equal(res.body.saved, true, "saved");
+  equal(res.body.account.stats.played, 1, "played");
+  equal(res.body.account.stats.wins, 0, "not a win");
+  equal(res.body.account.stats.streak, 0, "streak reset");
+  const board = redis.hget(`given:board:K7P2QX9M:${TODAY}`);
+  equal(JSON.parse(board[body.account.social.boardId]).score, null, "friends board shows X/6");
+
+  const badWin = await call("POST", "/api/account/result", {
+    session: body.session,
+    body: { dateKey: "2026-10-23", guesses: winIn("2026-10-23", 2), forfeit: true },
+  });
+  equal(badWin.statusCode, 400, "winning sequence cannot forfeit");
+});
+
 test("storage missing: 503 not_configured", async () => {
   const { call } = setup({ env: {} });
   const res = await call("GET", "/api/account", { session: "nms_" + "a".repeat(43) });

@@ -362,6 +362,18 @@ test("admin DELETE by test prefix removes only matching installs", async () => {
   equal([stats.n, stats.d4, stats.d2, stats.x], ["1", "1", "0", "0"], "counts backed out");
 });
 
+test("POST a forfeit with fewer than 6 guesses records a loss and rejects winning forfeits", async () => {
+  const { redis, handler } = setup();
+  const n = puzzleNumber(TODAY);
+  const res = await call(handler, { body: { installId: uuid(30), dateKey: TODAY, guesses: wrongGuesses(TODAY, 3), forfeit: true } });
+  equal(res.statusCode, 200, "forfeit accepted");
+  equal(res.body.you, { score: 7, betterThan: 0, tiedWith: 100 }, "forfeit scores as loss");
+  equal(res.body.failed, 1, "counted as failed");
+  equal(redis.hget(`named:res:${n}`), { x: "1", n: "1" }, "number hash");
+  const badWin = await call(handler, { body: { installId: uuid(31), dateKey: TODAY, guesses: winIn(TODAY, 2), forfeit: true } });
+  equal(badWin.statusCode, 400, "winning sequence cannot forfeit");
+});
+
 test("buildSummary handles a missing number hash", () => {
   equal(buildSummary(5, {}, null, null, null), { number: 5, players: 0, solveRate: 0, dist: [0, 0, 0, 0, 0, 0], failed: 0, you: null, overall: null }, "empty");
 });

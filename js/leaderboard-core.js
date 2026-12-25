@@ -19,7 +19,7 @@ export function validateResult(body, names, now = new Date()) {
   const nickname = String(body.nickname || "").trim().replace(/\s+/g, " ");
   if (!/^[\p{L}\p{N} _.'-]{2,20}$/u.test(nickname)) throw new Error("Nickname must be 2–20 plain characters");
   if (!/^[0-9a-f]{8}-[0-9a-f-]{27,44}$/i.test(String(body.playerId || ""))) throw new Error("Invalid player ID");
-  const score = replayDaily(body.guesses, body.dateKey, names);
+  const score = replayDaily(body.guesses, body.dateKey, names, { forfeit: body.forfeit === true });
   return {
     group,
     dateKey: body.dateKey,
@@ -35,9 +35,13 @@ export const LOSS_SCORE = MAX_GUESSES + 1;
 /**
  * Replays a finished daily against pickDailyPuzzle(dateKey). Returns 1–6 for a win
  * or LOSS_SCORE for a loss; throws on any invalid guess or an unfinished game.
+ * When `forfeit` is true, 0..MAX_GUESSES valid unsolved guesses score as LOSS_SCORE
+ * (a winning sequence cannot be forfeited).
  */
-export function replayDaily(guesses, dateKey, names) {
-  if (!Array.isArray(guesses) || guesses.length < 1 || guesses.length > MAX_GUESSES) throw new Error("Invalid guesses");
+export function replayDaily(guesses, dateKey, names, { forfeit = false } = {}) {
+  if (!Array.isArray(guesses) || guesses.length > MAX_GUESSES || (!forfeit && guesses.length < 1)) {
+    throw new Error("Invalid guesses");
+  }
   const puzzle = pickDailyPuzzle(names.answers, dateKey, names.familiarAnswers, names.lengthWeights, names.dailyPools);
   const guessSet = names.guessSet || new Set(names.guesses);
   let game = createGame(puzzle);
@@ -47,6 +51,10 @@ export function replayDaily(guesses, dateKey, names) {
     const next = submitGuess(game, guessSet);
     if (next.error) throw new Error("Invalid guess sequence");
     game = next.game;
+  }
+  if (forfeit) {
+    if (game.status === "won") throw new Error("Invalid guess sequence");
+    return LOSS_SCORE;
   }
   if (game.status === "playing") throw new Error("Finish the daily puzzle first");
   return game.status === "won" ? game.guesses.length : LOSS_SCORE;

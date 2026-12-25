@@ -218,7 +218,7 @@ export function parseLocal(raw, nowMs) {
     let entry = { s: won ? guesses : LOSS_SCORE, a: item.archive === true ? 1 : 0, v: 0, at: nowMs, c: item.clean === false ? 0 : 1 };
     if (Array.isArray(item.words) && item.dateKey >= HISTORY_START_DATE) {
       try {
-        const score = replayDaily(item.words, item.dateKey, NAMES);
+        const score = replayDaily(item.words, item.dateKey, NAMES, { forfeit: item.forfeit === true });
         entry = { ...entry, s: score, v: 1, w: item.words };
       } catch { /* keep it as an unverified result */ }
     }
@@ -640,7 +640,7 @@ export function createHandler({
     if (!Array.isArray(body.guesses) || body.guesses.length > MAX_GUESSES) throw badRequest("Invalid guesses");
     let score;
     try {
-      score = replayDaily(body.guesses, body.dateKey, NAMES);
+      score = replayDaily(body.guesses, body.dateKey, NAMES, { forfeit: body.forfeit === true });
     } catch (error) {
       throw badRequest(error.message);
     }
