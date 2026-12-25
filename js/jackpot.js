@@ -131,11 +131,14 @@ export function createJackpot({ sound, reducedMotion }) {
 
   function onSkip(e) {
     if (!run || run.skipped) return;
-    if (e.type === "keydown" && (e.metaKey || e.ctrlKey || e.altKey || e.key === "Tab" || e.repeat)) return;
+    if (e.type === "keydown" && (e.metaKey || e.ctrlKey || e.altKey || !["Escape", " ", "Enter"].includes(e.key) || e.repeat)) return;
     run.skipped = true;
     // Before the stub is up, the layout jumps under the finger; after it, taps go through.
     if (e.type === "pointerdown" && !run.released) swallowClick();
-    if (!run.released) for (const s of run.sounds) s.stop(0.25);
+    if (!run.released) {
+      sound.cancelWin();
+      for (const s of run.sounds) s.stop(0.25);
+    }
     run.resolveSkip(true);
     run.resolveExit(true);
     finish();
